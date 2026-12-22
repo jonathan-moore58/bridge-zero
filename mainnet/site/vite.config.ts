@@ -1,4 +1,4 @@
-import { phoneBundle } from "./build/phone.mjs";
+import { endpoint } from "./src/app/ibridge/deployment.ts";
 import { selectableNetworks } from "@polkadot/networks";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -12,7 +12,7 @@ function csp(): Plugin {
     apply: "build",
     transformIndexHtml(html, ctx) {
       const rules = ctx.path.endsWith("/unpaid/index.html")
-        ? policy.replace(/connect-src .+$/, "connect-src http://127.0.0.1:37373")
+        ? policy.replace(/connect-src .+$/, "connect-src " + endpoint)
         : policy;
       return html.replace("<!--csp-->", `<meta http-equiv="Content-Security-Policy" content="${rules}" />`);
     },
@@ -65,16 +65,9 @@ function registry(): Plugin {
     },
   };
 }
-export default defineConfig(async () => {
-  const companion = await phoneBundle();
-  return {
-  define: { __HELPER_DIGEST__: JSON.stringify(companion.digest) },
+export default defineConfig({
   base: "/bridge-zero/mainnet/",
-  plugins: [registry(), csp(), preloadFonts(), {
-    name: "phone-helper",
-    apply: "build",
-    generateBundle() { this.emitFile({ type: "asset", fileName: companion.fileName, source: companion.source }); }
-  }],
+  plugins: [registry(), csp(), preloadFonts()],
   resolve: {
     // @polkadot/api's crypto runs on its JavaScript paths: the page's CSP lets no WebAssembly start,
     // so the 220 KB WebAssembly build is replaced by a stub that is never ready (src/app/substrate/wasm-crypto-stub.ts).
@@ -95,5 +88,4 @@ export default defineConfig(async () => {
   },
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },
-  };
 });

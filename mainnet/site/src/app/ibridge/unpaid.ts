@@ -1,7 +1,7 @@
 import { bscRecipient, potRecipient } from "../plan.ts";
 type Wallet = { chain: "BSC"; address: string };
 
-// Only these test parameters are accepted on either side of the single-use phone helper.
+// Only these test parameters are accepted on either side of the single-use hosted check.
 export const phone = "http://127.0.0.1:37373";
 export const origin = "https://jonathan-moore58.github.io";
 export const unpaidMode = "ibridge-unpaid-v1";

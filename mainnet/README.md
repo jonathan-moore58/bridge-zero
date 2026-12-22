@@ -21,14 +21,15 @@ The ordinary bridge planner does not log in or submit orders. The amount display
 
 ## Private 1 WPOT order test
 
-[Open the mobile test](https://jonathan-moore58.github.io/bridge-zero/mainnet/unpaid/) in the BSC wallet browser. The page can read a WPOT balance without a signature. Its only backend connection is to an optional helper on the same phone.
+The [balance page](https://jonathan-moore58.github.io/bridge-zero/mainnet/unpaid/) reads WPOT through the connected BSC wallet. A private invitation opens the same page with one temporary hosted test. No phone installation is required. Keep the full invitation link private. A copy of the invitation can reveal the test result but cannot sign for the wallet.
 
-GitHub Pages cannot run a Node.js backend. The public origin was rejected by iBridge browser preflight checks. The test page offers a command for Termux on Android that installs Node.js and curl, downloads the helper into a new temporary directory, verifies the bundled file's SHA-256 and starts it. Read the source in [site/build/ibridge](site/build/ibridge) before running it. This is a private client experiment. Partner access and acceptance of a reservation are unconfirmed.
+1. Open the link inside the invited BSC wallet on chain 56. Connect and review the exact source, native Portaldot V3 destination and 1 WPOT amount.
+2. Only sign the displayed **Login to Portaldot Bridge** message with its timestamp and nonce. Reject requests for payments, permits, fees or token approvals. The login grants an iBridge session. The signed message itself does not constrain that session to one order.
+3. The hosted function checks the signature, obtains the quote and requests one unpaid reservation. It verifies identity, amount, destination, idempotency key and unpaid state before requesting immediate cancellation. It checks for a final **CANCELLED** response on the same order. A provider outage can leave an order open or quota reserved. If uncertain, use **Check status only** and check [official history](https://bridge.portaldot.dev/en/history). Never fund the test or repeat an ambiguous submission.
 
-- The helper listens only on 127.0.0.1 port 37373. It displays a random pairing code. Keep that code on this phone. Enter it only on the GitHub page above. Wallet browsers may block local connections.
-- Review your V3 address, 1 WPOT, the wallet account and the exact login text. Reject any transaction, token approval, fee or unexpected message. Never share a key, seed, signature or session. The login itself grants a real iBridge session. The helper restricts its use to one attempted order.
-- The helper checks the exact reservation and its unpaid state, requests cancellation and reads it again. Only CANCELLED confirms cancellation. A provider outage can leave an order open or quota reserved. Keep the helper running, even if the tab closes. Re-enter the pairing code and use **Recover status only** after reloading. If uncertain, check official history and never fund the test.
-- The terminal prints a limited result. No private API token, signature or order data is sent to GitHub. Stop with Ctrl+C after the result. Pairing is valid for a new run for 20 minutes and the helper closes after 35 minutes once idle.
+The browser contacts only the pinned HTTPS endpoint for this check. The Vercel function receives the login signature and authenticates with the official service. It never caches signatures, addresses, tokens or the original provider responses. Only the limited outcome is cached temporarily. Cache reads can be unavailable, so the wallet and iBridge history remain the final sources of order status. This does not establish partner API access or prove that iBridge will accept a funded wallet.
+
+The server adapter is in [hosted.ts](site/build/ibridge/hosted.ts). Its private deployment supplies a hashed invitation, hashed BSC account, fixed V3 recipient, challenge secret, one provider idempotency key and cutoff. The function is limited to one wallet pair and one amount. The public client pins its server and cutoff in [deployment.ts](site/src/app/ibridge/deployment.ts). After expiry, signing stays disabled until a fresh deployment. The main planner, swap and testnet pages are independent.
 
 ## Local checks
 

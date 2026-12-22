@@ -142,9 +142,9 @@ export async function runUnpaid(
   progress: Outcome,
   revision: number,
   transport: Transport = fetch,
+  key: string = randomUUID(),
 ) {
   const serviceApi = service(transport);
-  const key = randomUUID();
   const body: Data = { amount: ticket.amount, target_address: ticket.recipient, currency: "POT", idempotency_key: key };
   let attempted = false;
   const stop = (reason: string, attention = false) => {

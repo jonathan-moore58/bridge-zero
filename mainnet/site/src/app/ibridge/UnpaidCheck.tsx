@@ -3,30 +3,40 @@ import { bytesToHex } from "../../lib/hex.ts";
 import { formatUnits } from "../../lib/format.ts";
 import { checkAccount, walletProvider, type Provider } from "../swap/router.ts";
 import { WPOT } from "../pricing.ts";
+import { endpoint, closes } from "./deployment.ts";
 import { Icon } from "../ui.tsx";
-import { canonical, checkTicket, issues, loginMessage, origin, phone, terminal, unpaidMode, type TestInput, type Ticket, type Outcome } from "./unpaid.ts";
+import { canonical, checkTicket, issues, loginMessage, origin, terminal, unpaidMode, type TestInput, type Ticket, type Outcome } from "./unpaid.ts";
 import "./unpaid.css";
 
-declare const __HELPER_DIGEST__: string;
-const command = "pkg install -y nodejs-lts curl && cd \"$(mktemp -d)\" && curl -fSs " + origin +
-  "/bridge-zero/mainnet/unpaid/phone-" + __HELPER_DIGEST__.slice(0,12) +
-  ".mjs -o bz-phone.mjs && echo '" + __HELPER_DIGEST__ +
-  "  bz-phone.mjs' | sha256sum -c - && node bz-phone.mjs";
 const cta = "btn btn--primary btn--lg btn--block";
 const historyLink = <a class="text-link" href="https://bridge.portaldot.dev/en/history" target="_blank" rel="noopener noreferrer">Check official iBridge history</a>;
 
-async function post(action: "prepare" | "start" | "status", code: string, data: object = {}) {
-  if (location.origin !== origin || window.top !== window || !/^[a-zA-Z0-9_-]{12}$/.test(code))
-    throw Error("Use the pairing code from this phone on the official GitHub page.");
-  const response = await fetch(phone + "/" + action, {
+// An invitation allows viewing this one check. It cannot authorize login or spending.
+// Keep it in the URL fragment, out of Pages requests, analytics and browser storage.
+const invite = location.hash.slice(1);
+const invited = /^[0-9a-f]{32}$/.test(invite);
+const receiptKey = "bridge-zero:unpaid:" + closes;
+function alreadySent() {
+  try { return sessionStorage.getItem(receiptKey) === "sent"; } catch { return false; }
+}
+function markSent() {
+  try { sessionStorage.setItem(receiptKey, "sent"); } catch { /* Server owns the single-use guard. */ }
+}
+async function post(action: "prepare" | "start" | "status", data: object = {}) {
+  if (location.origin !== origin || window.top !== window || !invited ||
+      location.hash.slice(1) !== invite || !window.isSecureContext)
+    throw Error("Open your private GitHub test link in your wallet browser.");
+  if (Date.now() >= closes) throw Error("Test window closed. Do not sign.");
+  const response = await fetch(endpoint + "/api/unpaid", {
     method: "POST", mode: "cors", cache: "no-store", redirect: "error", credentials: "omit",
-    headers: { "Content-Type": "application/json", "X-Bridge-Pair": code },
-    body: JSON.stringify(data), signal: AbortSignal.timeout(18000),
+    referrerPolicy: "no-referrer", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...data, invite, action }),
+    signal: AbortSignal.timeout(action === "start" ? 59000 : 15000),
   });
   const result = await response.json();
-  if (result.mode !== unpaidMode) throw Error("Unexpected helper version.");
-  if (!response.ok) throw Error(result.error || "Check the helper.");
-  return result as { progress?: Outcome | null; ticket?: Ticket };
+  if (result.mode !== unpaidMode) throw Error("Unrecognized server response.");
+  if (!response.ok) throw Error(result.error || "The server could not verify this request.");
+  return result as { progress?: Outcome | null; ticket?: Ticket; revision?: number };
 }
 
 const phases = {
@@ -95,7 +105,7 @@ function Result({ progress: p }: { progress: Outcome }) {
   );
 }
 type Wallet = { provider: Provider; address: string; balance: bigint };
-type Review = { input: TestInput; ticket: Ticket };
+type Review = { input: TestInput; ticket: Ticket; revision: number };
 
 async function inspect(): Promise<Wallet> {
   const provider = walletProvider();
@@ -109,42 +119,46 @@ async function inspect(): Promise<Wallet> {
 
 export function UnpaidCheck() {
   const [wallet, setWallet] = useState<Wallet>();
-  const [code, setCode] = useState("");
-  const [recipient, setRecipient] = useState("");
   const [busy, wait] = useState("");
   const [notice, notify] = useState("");
   const [review, show] = useState<Review>();
   const [result, update] = useState<Outcome>();
-  const [copied, copy] = useState(false);
-  const sending = useRef(false);
-  const active = !!result && !terminal(result);
+  const [now, tick] = useState(Date.now);
+  const sending = useRef(alreadySent());
+  const done = !!result && terminal(result);
+  const closed = now >= closes;
+  const ready = invited && !closed && !sending.current;
+  const stale = review && now >= (review.ticket.timestamp + 115) * 1000;
 
   useEffect(() => {
-    if (!active) return;
-    let stopped = false;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!invited || closed || done || (!sending.current && !result)) return;
+    let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
-    let misses = 0;
+    let attempts = 0;
     const poll = async () => {
       try {
-        const { progress } = await post("status", code);
-        if (stopped) return;
-        if (!progress) throw Error();
-        update(progress);
-        notify("");
-        misses = 0;
-        if (terminal(progress)) return;
-      } catch {
-        if (stopped) return;
-        if (++misses >= 4) {
-          notify("Status unavailable. Check the terminal and iBridge history. Do not sign again.");
+        const { progress } = await post("status");
+        if (cancelled) return;
+        if (progress && terminal(progress)) {
+          update(progress);
+          notify("");
           return;
         }
+      } catch { /* A status read never repeats login or reservation. */ }
+      if (cancelled) return;
+      if (++attempts >= 24) {
+        notify("Result unconfirmed. Check official iBridge history before taking any action. Do not pay or sign again.");
+        return;
       }
-      timer = setTimeout(poll, 1400);
+      timer = setTimeout(poll, 2600);
     };
-    timer = setTimeout(poll, 500);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [active, code]);
+    timer = setTimeout(poll, 1800);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [closed, done, !!result]);
 
   async function perform(label: string, action: () => Promise<void>) {
     if (busy) return;
@@ -152,65 +166,69 @@ export function UnpaidCheck() {
     notify("");
     try { await action(); }
     catch (e) {
-      notify(e instanceof TypeError ? "Phone helper unavailable. Keep Termux open and use a wallet browser that supports local connections." :
+      notify(e instanceof TypeError ? "Cannot reach the test service. Do not sign again." :
         e instanceof Error ? e.message.slice(0, 160) : "Request declined. Check the current status.");
     } finally { wait(""); }
   }
 
-  async function copySetup() {
-    try {
-      await navigator.clipboard.writeText(command);
-      copy(true);
-    } catch { notify("Select the command and copy it manually."); }
-  }
   async function status() {
-    const { progress } = await post("status", code);
-    if (progress) update(progress);
-    else notify("Paired. This helper has not started an order.");
+    const { progress } = await post("status");
+    if (progress) {
+      sending.current = true;
+      update(progress);
+      show(undefined);
+    } else notify("No result found. If you signed already, check official history. Do not repeat the order.");
   }
-  async function prepare() {
-    if (!wallet || wallet.balance < 10n ** 18n) return;
-    const input = canonical({ chain: "BSC", amount: "1", address: wallet.address, recipient });
-    await checkAccount(wallet.provider, wallet.address);
-    const { progress } = await post("status", code);
-    if (progress) return update(progress);
-    const { ticket } = await post("prepare", code, input);
-    if (!ticket) throw Error("Unable to confirm the test details.");
+
+  async function connect() {
+    show(undefined);
+    const w = await inspect();
+    setWallet(w);
+    if (!ready || w.balance < 10n ** 18n) return;
+    const { ticket, revision, progress } = await post("prepare", {address:w.address});
+    if (progress) { update(progress); sending.current = true; return; }
+    if (!ticket || !Number.isSafeInteger(revision)) throw Error("The server did not confirm the route.");
+    const input = canonical({ chain: "BSC", amount: "1", address: w.address, recipient: ticket.recipient });
     checkTicket(ticket, input, origin);
-    show({ input, ticket });
+    await checkAccount(w.provider, input.address);
+    show({ input, ticket, revision:revision! });
   }
+
   async function sign() {
-    if (!wallet || !review || sending.current) return;
+    if (!wallet || !review || !ready || stale || busy) return;
     sending.current = true;
-    let sent = false;
+    let submitted = false;
     try {
-      const { input, ticket } = review;
-      const { progress } = await post("status", code);
-      if (progress) return update(progress);
+      const { input, ticket, revision } = review;
+      const { progress } = await post("status");
+      if (progress) { update(progress); submitted = true; return; }
       await checkAccount(wallet.provider, input.address);
       const text = checkTicket(ticket, input, origin);
+      if (Date.now() >= closes || location.hash.slice(1) !== invite) throw Error();
       const signature = await wallet.provider.request({
         method: "personal_sign",
         params: [bytesToHex(new TextEncoder().encode(text)), input.address],
       });
-      if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature))
-        throw Error("Wallet login was not signed.");
+      if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw Error();
       await checkAccount(wallet.provider, input.address);
       checkTicket(ticket, input, origin);
-      sent = true;
+      if (Date.now() >= closes || location.hash.slice(1) !== invite) throw Error();
+      submitted = true;
+      markSent();
       update({ phase: "login" });
-      const reply = await post("start", code, { nonce: ticket.nonce, signature });
-      if (reply.progress) update(reply.progress);
+      const response = await post("start", {
+        address:input.address, timestamp:ticket.timestamp, nonce:ticket.nonce, revision, signature,
+      });
+      if (response.progress) update(response.progress);
     } catch {
-      if (sent) notify("Checking the original request. Do not sign again.");
-      else notify("Login declined, expired or account changed. No order submitted by this page.");
+      if (submitted) notify("Checking the original request. Do not sign again.");
+      else notify("Login cancelled, expired or wallet changed. No order was submitted by this page.");
     } finally {
       show(undefined);
-      if (!sent) sending.current = false;
+      if (!submitted) sending.current = false;
     }
   }
 
-  const pairedFormat = /^[A-Za-z0-9_-]{12}$/.test(code);
   return (
     <div class="stage pay-stage">
       <section class="intro">
@@ -223,63 +241,43 @@ export function UnpaidCheck() {
             <strong><Icon id="i-shield-check" /> 1 WPOT → POT</strong>
             <span class="route-demo">No payment or approval</span>
           </div>
-          {result ? <Result progress={result} /> : review ? (
+          {result ? <Result progress={result} /> : (
             <>
-              <section class="bz-market panel check-summary">
-                <strong>One unpaid order · 1 WPOT</strong>
-                <span>From · BSC</span><p class="mono">{review.input.address}</p>
-                <span>To · Portaldot V3</span><p class="mono">{review.input.recipient}</p>
-              </section>
-              <p>Signing logs you in to iBridge. The message grants a session. The helper limits this run to one order, checks it is unpaid, then requests cancellation and verifies the result.</p>
-              <pre class="mono">{loginMessage(review.ticket)}</pre>
-              <p>Sign only this exact message. Keep Termux open. A failed cancellation can hold quota until expiry.</p>
-              <button class={cta} disabled={!!busy} onClick={() => void perform("sign", sign)}>
-                {busy ? "Waiting for login…" : "Sign login & run unpaid test"}
-              </button>
-              <button class="text-link" disabled={!!busy} onClick={() => show(undefined)}>Edit details</button>
-            </>
-          ) : (
-            <>
-              <p>Check your WPOT balance for free. To test a real reservation, pair the Android helper on this phone. It requests immediate cancellation if iBridge accepts the order.</p>
-              {wallet ? (
+              {!review && !sending.current && (
+                <p>Connect your BSC wallet to read your WPOT balance. Only a signed login can start the unpaid order test.</p>
+              )}
+              {wallet && (
                 <section class="bz-market panel check-summary">
                   <strong>{formatUnits(wallet.balance, 18, 8)} WPOT on BSC</strong>
-                  <p class="mono">{wallet.address}</p>
-                  {wallet.balance < 10n ** 18n && <p role="alert">This account holds less than 1 WPOT. Do not deposit for this test.</p>}
-                  <button class="text-link" disabled={!!busy} onClick={() => setWallet(undefined)}>Change account</button>
+                  <span>From · BSC</span><p class="mono">{wallet.address}</p>
+                  {review && <><span>To · Portaldot V3</span><p class="mono">{review.input.recipient}</p></>}
+                  {wallet.balance < 10n ** 18n && <p role="alert">Less than 1 WPOT. Do not deposit for this test.</p>}
                 </section>
-              ) : (
-                <button class={cta} disabled={!!busy} onClick={() => void perform("connect", async () => setWallet(await inspect()))}>
-                  {busy === "connect" ? "Reading balance…" : "Connect BSC wallet"}
+              )}
+              {closed ? <p role="alert">This hosted test has closed. Check iBridge history if you already signed.</p>
+              : !invited ? <p>Balance check only. Open your private invitation to test an order.</p>
+              : sending.current ? <p>Checking your original request. Do not sign again.</p>
+              : review && !stale ? (
+                <>
+                  <p>Confirm both addresses. This message grants an iBridge login session. The hosted server uses it for one unpaid order, requests immediate cancellation and verifies the final status.</p>
+                  <pre class="mono">{loginMessage(review.ticket)}</pre>
+                  <p>Only sign the exact login above. Reject transfers, permits, fees and approvals. A failed cancellation can leave quota reserved.</p>
+                  <button class={cta} disabled={!!busy} onClick={() => void perform("sign", sign)}>Sign login &amp; run unpaid test</button>
+                </>
+              ) : stale ? <p>Login expired. Refresh your review before signing.</p> : (
+                <p>Use the wallet that received your WPOT. Check your Portaldot address before signing. The server will automatically try to cancel the unpaid order.</p>
+              )}
+              {!sending.current && (!review || stale) && (
+                <button class={cta} disabled={!!busy} onClick={() => void perform("connect", connect)}>
+                  {busy === "connect" ? "Checking wallet…" : stale ? "Refresh review" : wallet ? "Reconnect BSC wallet" : "Connect BSC wallet"}
                 </button>
               )}
-              <details class="route-details bz-market panel check-summary">
-                <summary>Set up the Android helper</summary>
-                <p>GitHub Pages cannot create orders. The local helper uses your login on this phone. Only run it if you trust the code. Never paste a private key or wallet password.</p>
-                <ol>
-                  <li>Open <a class="text-link" href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener noreferrer">Termux</a> on this phone.</li>
-                  <li>Run the command below. It installs Node.js and curl, downloads the helper, checks its SHA-256 and starts it on your phone.</li>
-                  <li>Keep Termux running. Enter its pairing code below. Allow a local network prompt only for this test. If you already signed, use Recover status only.</li>
-                </ol>
-                <pre class="mono">{command}</pre>
-                <button class="btn btn--secondary" onClick={() => void copySetup()}>{copied ? "Command copied" : "Copy setup command"}</button>
-                <a class="text-link" href="https://github.com/jonathan-moore58/bridge-zero/tree/main/mainnet/site/build/ibridge" target="_blank" rel="noopener noreferrer">Review helper source</a>
-              </details>
-              <div class="bz-fields">
-                <label>Phone pairing code
-                  <input value={code} placeholder="12 characters from Termux" autoComplete="off" spellcheck={false} autoCapitalize="none" disabled={!!busy} maxLength={12} onInput={e => setCode(e.currentTarget.value.trim())} />
-                </label>
-                <label>Portaldot V3 receiving address
-                  <input value={recipient} placeholder="5…" autoComplete="off" disabled={!!busy} maxLength={55} spellcheck={false} onInput={e => setRecipient(e.currentTarget.value.trim())} />
-                </label>
-              </div>
-              <button class={cta} disabled={!!busy || !pairedFormat || !wallet || wallet.balance < 10n ** 18n || !recipient} onClick={() => void perform("review", prepare)}>
-                {busy === "review" ? "Checking…" : "Review unpaid test"}
-              </button>
-              <button class="text-link" disabled={!!busy || !pairedFormat} onClick={() => void perform("status", status)}>Recover status only</button>
             </>
           )}
           {notice && <p role="alert">{notice}</p>}
+          {invited && !done && !closed && (
+            <button class="text-link" disabled={!!busy} onClick={() => void perform("status", status)}>Check status only</button>
+          )}
           {historyLink}
           <a class="text-link" href="../">Back to Bridge Zero</a>
         </section>
