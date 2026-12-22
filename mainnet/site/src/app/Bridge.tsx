@@ -442,6 +442,11 @@ export function TradeCard(props: Props) {
               Open pair on PancakeSwap <Icon id="i-external" cls="i--14" />
             </a>
           )}
+          {!swapping && !out && !fromRequest && (
+            <a class="text-link bz-check" href="/bridge-zero/mainnet/unpaid/">
+              Test a 1 WPOT unpaid order <Icon id="i-arrow-right" cls="i--14" />
+            </a>
+          )}
           <a class="text-link bz-check" href={swapping ? "#/verify?check=bsc" : "#/verify?check=compare"}>
             {swapping ? "Verify a completed BSC swap" : "Verify a completed bridge transfer"}{" "}
             <Icon id="i-shield-check" cls="i--14" />
