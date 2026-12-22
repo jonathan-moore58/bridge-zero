@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { bytesToHex } from "../../lib/hex.ts";
 import { formatUnits } from "../../lib/format.ts";
-import { checkAccount, walletProvider, type Provider } from "../swap/router.ts";
+import { BscRequired, checkAccount, isBscMainnet, switchToBsc, walletProvider, type Provider } from "../swap/router.ts";
 import { WPOT } from "../pricing.ts";
 import { endpoint, closes } from "./deployment.ts";
 import { Icon } from "../ui.tsx";
@@ -107,8 +107,7 @@ function Result({ progress: p }: { progress: Outcome }) {
 type Wallet = { provider: Provider; address: string; balance: bigint };
 type Review = { input: TestInput; ticket: Ticket; revision: number };
 
-async function inspect(): Promise<Wallet> {
-  const provider = walletProvider();
+async function inspect(provider: Provider): Promise<Wallet> {
   const address = await checkAccount(provider, undefined, true);
   const data = "0x70a08231" + address.slice(2).toLowerCase().padStart(64, "0");
   const result = await provider.request({ method: "eth_call", params: [{ to: WPOT, data }, "latest"] });
@@ -119,6 +118,7 @@ async function inspect(): Promise<Wallet> {
 
 export function UnpaidCheck() {
   const [wallet, setWallet] = useState<Wallet>();
+  const [wrongNetwork, setWrongNetwork] = useState(false);
   const [busy, wait] = useState("");
   const [notice, notify] = useState("");
   const [review, show] = useState<Review>();
@@ -129,6 +129,33 @@ export function UnpaidCheck() {
   const closed = now >= closes;
   const ready = invited && !closed && !sending.current;
   const stale = review && now >= (review.ticket.timestamp + 115) * 1000;
+
+  useEffect(() => {
+    if (closed || sending.current || result) return;
+    let provider: Provider;
+    try { provider = wallet?.provider ?? walletProvider(); } catch { return; }
+    let active = true;
+    const detect = async () => {
+      try {
+        const id = await provider.request({ method: "eth_chainId" });
+        if (active) setWrongNetwork(!isBscMainnet(id));
+      } catch { /* Some wallets require an explicit connection first. */ }
+    };
+    const reset = () => {
+      if (!active || sending.current) return;
+      show(undefined);
+      setWallet(undefined);
+      notify("");
+      void detect();
+    };
+    void detect();
+    const events = ["chainChanged", "accountsChanged", "disconnect"];
+    for (const event of events) provider.on?.(event, reset);
+    return () => {
+      active = false;
+      for (const event of events) provider.removeListener?.(event, reset);
+    };
+  }, [wallet?.provider, closed, !!result]);
 
   useEffect(() => {
     const timer = setInterval(() => tick(Date.now()), 1000);
@@ -166,6 +193,10 @@ export function UnpaidCheck() {
     notify("");
     try { await action(); }
     catch (e) {
+      if (e instanceof BscRequired) {
+        setWrongNetwork(true);
+        return;
+      }
       notify(e instanceof TypeError ? "Cannot reach the test service. Do not sign again." :
         e instanceof Error ? e.message.slice(0, 160) : "Request declined. Check the current status.");
     } finally { wait(""); }
@@ -180,9 +211,13 @@ export function UnpaidCheck() {
     } else notify("No result found. If you signed already, check official history. Do not repeat the order.");
   }
 
-  async function connect() {
+  async function connect(switchNetwork = false) {
     show(undefined);
-    const w = await inspect();
+    setWallet(undefined);
+    const provider = walletProvider();
+    if (switchNetwork) await switchToBsc(provider);
+    const w = await inspect(provider);
+    setWrongNetwork(false);
     setWallet(w);
     if (!ready || w.balance < 10n ** 18n) return;
     const { ticket, revision, progress } = await post("prepare", {address:w.address});
@@ -220,7 +255,11 @@ export function UnpaidCheck() {
         address:input.address, timestamp:ticket.timestamp, nonce:ticket.nonce, revision, signature,
       });
       if (response.progress) update(response.progress);
-    } catch {
+    } catch (error) {
+      if (error instanceof BscRequired) {
+        setWrongNetwork(true);
+        setWallet(undefined);
+      }
       if (submitted) notify("Checking the original request. Do not sign again.");
       else notify("Login cancelled, expired or wallet changed. No order was submitted by this page.");
     } finally {
@@ -243,7 +282,7 @@ export function UnpaidCheck() {
           </div>
           {result ? <Result progress={result} /> : (
             <>
-              {!review && !sending.current && (
+              {!wrongNetwork && !review && !sending.current && (
                 <p>Connect your BSC wallet to read your WPOT balance. Only a signed login can start the unpaid order test.</p>
               )}
               {wallet && (
@@ -255,6 +294,14 @@ export function UnpaidCheck() {
                 </section>
               )}
               {closed ? <p role="alert">This hosted test has closed. Check iBridge history if you already signed.</p>
+              : wrongNetwork && !sending.current ? (
+                <>
+                  <p>Use BNB Smart Chain mainnet (chain 56) to check your WPOT balance. Switching networks will not sign in or create an order.</p>
+                  <button class={cta} disabled={!!busy} onClick={() => void perform("switch", () => connect(true))}>
+                    {busy === "switch" ? "Switching network…" : "Switch to BNB Smart Chain"}
+                  </button>
+                </>
+              )
               : !invited ? <p>Balance check only. Open your private invitation to test an order.</p>
               : sending.current ? <p>Checking your original request. Do not sign again.</p>
               : review && !stale ? (
@@ -267,8 +314,8 @@ export function UnpaidCheck() {
               ) : stale ? <p>Login expired. Refresh your review before signing.</p> : (
                 <p>Use the wallet that received your WPOT. Check your Portaldot address before signing. The server will automatically try to cancel the unpaid order.</p>
               )}
-              {!sending.current && (!review || stale) && (
-                <button class={cta} disabled={!!busy} onClick={() => void perform("connect", connect)}>
+              {!closed && !sending.current && (!review || stale) && (
+                <button class={wrongNetwork ? "text-link" : cta} disabled={!!busy} onClick={() => void perform("connect", connect)}>
                   {busy === "connect" ? "Checking wallet…" : stale ? "Refresh review" : wallet ? "Reconnect BSC wallet" : "Connect BSC wallet"}
                 </button>
               )}

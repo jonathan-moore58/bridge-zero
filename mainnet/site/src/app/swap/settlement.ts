@@ -1,12 +1,12 @@
 import { decodeFunctionData, erc20Abi, keccak256, stringToHex, type Hex } from "viem";
 import { isHash, checkReceipt, bscLegs, ensure, type Block, type Receipt } from "../inspection/checks.ts";
 import { WPOT, USDT, WBNB, PAIR, GAS_PAIR, ROUTER } from "../pricing.ts";
-import { call, routerAbi, type Provider, type Tx } from "./router.ts";
+import { call, isBscMainnet, routerAbi, type Provider, type Tx } from "./router.ts";
 import { exact } from "../routes.ts";
 export type Pending = { hash: Hex; tx: Tx };
 type Mined = { from: string; to: string; value: Hex; input: Hex; blockHash: Hex; hash: Hex };
 export async function settlement(p: Provider, { hash, tx }: Pending) {
-  ensure(isHash(hash) && (await call(p, "eth_chainId")) === "0x38", "Check the BSC mainnet wallet and hash.");
+  ensure(isHash(hash) && isBscMainnet(await call(p, "eth_chainId")), "Check the BSC mainnet wallet and hash.");
   const receipt = await call<Receipt | null>(p, "eth_getTransactionReceipt", hash);
   if (!receipt) return;
   ensure(receipt.transactionHash === hash, "Unexpected BSC receipt.");

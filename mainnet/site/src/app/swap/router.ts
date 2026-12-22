@@ -35,6 +35,27 @@ export const walletProvider = (): Provider => {
 };
 export const call = async <T>(provider: Provider, method: string, ...params: unknown[]) =>
   (await provider.request({ method, params })) as T;
+
+// Some mobile wallets return a decimal chain ID instead of an RPC hex quantity.
+export function isBscMainnet(id: unknown) {
+  return id === 56 || id === "56" || (typeof id === "string" && /^0x0*38$/i.test(id));
+}
+export class BscRequired extends Error {
+  constructor() { super("Select BSC mainnet (chain 56) in your wallet."); }
+}
+export async function switchToBsc(p: Provider) {
+  if (isBscMainnet(await call(p, "eth_chainId"))) return;
+  try {
+    await call(p, "wallet_switchEthereumChain", { chainId: "0x38" });
+  } catch (error) {
+    const code = (error as { code?: number } | null)?.code;
+    if (code === 4001) throw Error("Network switch cancelled.");
+    if (code === 4902) throw Error("Enable BNB Smart Chain mainnet (56) in your wallet, then reconnect.");
+    throw Error("Switch to BNB Smart Chain mainnet (56) in your wallet, then reconnect.");
+  }
+  // A successful wallet prompt alone does not establish the active network.
+  if (!isBscMainnet(await call(p, "eth_chainId"))) throw new BscRequired();
+}
 export function planSwap(q: Quote, asset: SwapAsset, out: boolean, bps: Tolerance) {
   ensure(
     q.action === "PancakeSwap" && q.swap && q.out === out && q.asset === asset,
@@ -93,7 +114,7 @@ export function transaction(s: Swap, account: string, kind: Kind): Tx {
 
 export async function checkAccount(p: Provider, expected?: string, connect = false) {
   const rows = await call<string[]>(p, connect ? "eth_requestAccounts" : "eth_accounts");
-  ensure((await call<string>(p, "eth_chainId")) === "0x38", "Select BSC mainnet (chain 56) in your wallet.");
+  if (!isBscMainnet(await call(p, "eth_chainId"))) throw new BscRequired();
   ensure(Array.isArray(rows) && typeof rows[0] === "string", "Connect a BSC wallet first.");
   const account = bscRecipient(rows[0]) as Address;
   ensure(

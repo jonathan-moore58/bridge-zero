@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { enableWallet, accountRows, type Connection, type InjectedWindow } from "./substrate/inject.ts";
 import { potRecipient, bscRecipient } from "./plan.ts";
-import { walletProvider, checkAccount } from "./swap/router.ts";
+import { walletProvider, checkAccount, isBscMainnet } from "./swap/router.ts";
 import { short } from "./ui.tsx";
 export type { Connection } from "./substrate/inject.ts";
 export function Wallet({ connection, change }: { connection?: Connection; change: (c?: Connection) => void }) {
@@ -106,7 +106,7 @@ export async function bscAccount() {
   const wallet = (window as { ethereum?: { request: (args: { method: string }) => Promise<unknown> } }).ethereum;
   if (!wallet) throw Error("Open a BSC wallet or paste the receiving address.");
   const rows = await wallet.request({ method: "eth_requestAccounts" });
-  if ((await wallet.request({ method: "eth_chainId" })) !== "0x38" || !Array.isArray(rows))
+  if (!isBscMainnet(await wallet.request({ method: "eth_chainId" })) || !Array.isArray(rows))
     throw Error("Select BSC mainnet in your wallet.");
   return bscRecipient(rows[0]);
 }
