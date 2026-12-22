@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Bridge Zero's mark, flat: the header's tile with solid fills and no light, sharpest at favicon sizes. -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#1c1928"/>
+  <rect x="12" y="16" width="30" height="8" rx="4" fill="#8b5cf6"/>
+  <rect x="22" y="40" width="30" height="8" rx="4" fill="#2d68f4"/>
+  <path d="M38 20 L26 44" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+</svg>

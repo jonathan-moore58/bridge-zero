@@ -1,0 +1,42 @@
+{
+  "name": "@bridge-zero/site",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bridge Zero mainnet / Portaldot V3 and BSC",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "@fontsource-variable/sora": "5.3.0",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "2.4.0",
+    "@polkadot/api": "17.0.2",
+    "@polkadot/networks": "14.0.3",
+    "@polkadot/util": "14.0.3",
+    "@polkadot/util-crypto": "14.0.3",
+    "@scure/sr25519": "0.2.0",
+    "preact": "10.29.8",
+    "qrcode-generator": "2.0.4",
+    "viem": "2.57.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.0",
+    "typescript": "6.0.3",
+    "vite": "8.3.3"
+  },
+  "overrides": {
+    "postcss": "8.5.29",
+    "rolldown": "1.2.12"
+  }
+}
