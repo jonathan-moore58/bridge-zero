@@ -3,6 +3,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { verifyMessage, type Address, type Hex } from "viem";
 import { canonical, checkTicket, origin, unpaidMode, type Outcome, type Ticket } from "../../src/app/ibridge/unpaid.ts";
+import { endpoint } from "../../src/app/ibridge/deployment.ts";
 import { validatePlan } from "../../src/app/plan.ts";
 import { bridgeRead } from "./config.ts";
 import { runUnpaid } from "./unpaid-run.ts";
@@ -25,10 +26,10 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 function match(value: string, expected: string) {
   return timingSafeEqual(Buffer.from(digest(value)), Buffer.from(expected));
 }
-function nonceFor(s: Settings, timestamp: number, revision: number) {
+function nonceFor(s: Settings, timestamp: number, revision: number, client: string) {
   // Bind a fresh login to this single configured account, amount and destination.
   const b = createHmac("sha256", s.secret)
-    .update(JSON.stringify([s.reservation, s.accountHash, s.recipient, "BSC", "1", timestamp, revision])).digest();
+    .update(JSON.stringify([s.reservation, s.accountHash, s.recipient, "BSC", "1", timestamp, revision, client])).digest();
   b[6] = (b[6]! & 15) | 64;
   b[8] = (b[8]! & 63) | 128;
   const h = b.toString("hex");
@@ -42,7 +43,7 @@ export function makeHosted(s: Settings, runtime: Runtime) {
     // Only sanitized outcome fields. No wallet address, signature, token or raw response.
     await runtime.cache.set(slot, { ...result }, {ttl:3600, name:""}).catch(() => {});
   }
-  async function process(data: Record<string, unknown>) {
+  async function process(data: Record<string, unknown>, client: string) {
     requireThat(typeof data.invite === "string" && /^[\da-f]{32}$/.test(data.invite) &&
       match(data.invite, s.inviteHash), 403, "Open your private test link.");
     requireThat(["prepare","start","status"].includes(String(data.action)), 404, "Unknown action.");
@@ -58,17 +59,17 @@ export function makeHosted(s: Settings, runtime: Runtime) {
       validatePlan({ out:false, amount:"1", recipient:input.recipient }, { bridge, pool:null, at:Date.now() });
       const timestamp = Math.floor(Date.now()/1000);
       const revision = bridge.revision;
-      const ticket: Ticket = {...input, origin, timestamp, nonce:nonceFor(s, timestamp, revision)};
+      const ticket: Ticket = {...input, origin:client, timestamp, nonce:nonceFor(s, timestamp, revision, client)};
       return current ? {progress:current} : { ticket, revision };
     }
     keys(data,"invite","action","address","timestamp","revision","nonce","signature");
     const {timestamp, revision, nonce, signature} = data;
     requireThat(typeof timestamp==="number" && Number.isSafeInteger(timestamp) &&
       typeof revision==="number" && Number.isSafeInteger(revision) &&
-      nonce === nonceFor(s, timestamp, revision) && typeof signature==="string" &&
+      nonce === nonceFor(s, timestamp, revision, client) && typeof signature==="string" &&
       /^0x[\da-f]{130}$/i.test(signature), 400, "Review a fresh login.");
-    const ticket: Ticket = {...input, origin, timestamp, nonce};
-    const message = checkTicket(ticket, input, origin);
+    const ticket: Ticket = {...input, origin:client, timestamp, nonce};
+    const message = checkTicket(ticket, input, client);
     requireThat(await verifyMessage({address:input.address as Address, message, signature:signature as Hex})
       .catch(()=>false), 403, "Invalid login signature.");
     if (current) return {progress:current};
@@ -107,8 +108,9 @@ export function makeHosted(s: Settings, runtime: Runtime) {
     res.setHeader("Cache-Control","no-store");
     res.setHeader("Vary","Origin");
     res.setHeader("X-Content-Type-Options","nosniff");
-    if (req.headers.origin !== origin) return res.status(403).end();
-    res.setHeader("Access-Control-Allow-Origin",origin);
+    const client = req.headers.origin;
+    if (client !== origin && client !== endpoint) return res.status(403).end();
+    res.setHeader("Access-Control-Allow-Origin",client);
     if (req.method==="OPTIONS") {
       res.setHeader("Access-Control-Allow-Methods","POST");
       res.setHeader("Access-Control-Allow-Headers","Content-Type");
@@ -116,10 +118,19 @@ export function makeHosted(s: Settings, runtime: Runtime) {
     }
     try {
       requireThat(req.method==="POST",405,"Use POST.");
-      requireThat(req.headers["content-type"]?.split(";")[0]==="application/json",415,"Use JSON.");
-      requireThat(Number(req.headers["content-length"]??0)<=2048 && object(req.body) &&
-        JSON.stringify(req.body).length<=2048,400,"Invalid request.");
-      const result = await process(req.body);
+      const type = req.headers["content-type"]?.split(";")[0];
+      requireThat(type==="application/json" || type==="text/plain",415,"Use JSON.");
+      requireThat(Number(req.headers["content-length"]??0)<=2048,400,"Invalid request.");
+      // A text/plain POST avoids an OPTIONS request on mobile. Enforce the same
+      // origin allowlist, JSON schema, wallet restrictions and signature checks.
+      let body = req.body;
+      if (type==="text/plain") {
+        if (Buffer.isBuffer(body)) body=body.toString("utf8");
+        requireThat(typeof body==="string" && Buffer.byteLength(body)<=2048,400,"Invalid request.");
+        try { body=JSON.parse(body); } catch { throw new Problem(400,"Invalid JSON."); }
+      }
+      requireThat(object(body) && Buffer.byteLength(JSON.stringify(body))<=2048,400,"Invalid request.");
+      const result = await process(body,client);
       return res.status(200).json({mode:unpaidMode,...result});
     } catch (error) {
       return res.status(error instanceof Problem ? error.status : 502).json({

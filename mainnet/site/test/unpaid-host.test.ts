@@ -5,6 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { makeHosted } from "../build/ibridge/hosted.ts";
 import { loginPath, orderPath, quotePath, type Transport } from "../build/ibridge/v2.ts";
 import { loginMessage, origin, type Outcome } from "../src/app/ibridge/unpaid.ts";
+import { endpoint } from "../src/app/ibridge/deployment.ts";
 import { SENDER } from "../src/app/inspection/checks.ts";
 
 const hash = (x: string) => createHash("sha256").update(x).digest("hex");
@@ -50,8 +51,37 @@ function setup() {
       body:{action,invite,...data}},res);
     return {code,body};
   }
-  return {wallet,settings,send,records,calls,runtime};
+  return {wallet,settings,send,records,calls,runtime,invite,server};
 }
+
+test("mobile text requests accept exactly two origins and bind each login to its page", async () => {
+  const {server, invite, wallet, calls, send}=setup();
+  async function mobile(from:string, body:string, type="text/plain;charset=UTF-8") {
+    let code=0;
+    const res={setHeader(){},status(n:number){code=n;return this;},json:(obj:object)=>obj,end:()=>null};
+    const data=await server({method:"POST",headers:{origin:from,"content-type":type},body},res);
+    return {code,data};
+  }
+  const address=wallet.address;
+  const request=JSON.stringify({action:"prepare",invite,address});
+  for (const from of ["null", "", endpoint+".example.org", "https://example.org"])
+    assert.equal((await mobile(from,request)).code,403);
+  assert.equal((await mobile(endpoint,"{")).code,400);
+  assert.equal((await mobile(endpoint," ".repeat(2100)+request)).code,400);
+  assert.equal((await mobile(endpoint,request,"application/x-www-form-urlencoded")).code,415);
+  assert.equal((await mobile(origin,request)).data.ticket.origin,origin);
+  const {ticket,revision}=(await mobile(endpoint,request)).data;
+  assert.equal(ticket.origin,endpoint);
+  const signature=await wallet.signMessage({message:loginMessage(ticket)});
+  const data={address,nonce:ticket.nonce,timestamp:ticket.timestamp,revision,signature};
+  assert.equal((await send("start",data,origin)).code,400);
+  assert.deepEqual(calls,[]);
+  const run=await mobile(endpoint,JSON.stringify({action:"start",invite,...data}));
+  assert.equal(run.data.progress.after,"CANCELLED");
+  const prior=await send("status",{},origin);
+  assert.equal(prior.body.progress.id,run.data.progress.id);
+  assert.equal(calls.filter(v=>v==="POST "+orderPath).length,1);
+});
 
 test("Only the invited wallet, origin and fixed action can prepare a reservation",async()=>{
   const {send,wallet,calls,settings}=setup();

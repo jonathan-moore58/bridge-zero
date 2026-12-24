@@ -15,6 +15,9 @@ const historyLink = <a class="text-link" href="https://bridge.portaldot.dev/en/h
 // Keep it in the URL fragment, out of Pages requests, analytics and browser storage.
 const invite = location.hash.slice(1);
 const invited = /^[0-9a-f]{32}$/.test(invite);
+const direct = location.origin === endpoint;
+const hostedPage = endpoint + "/bridge-zero/mainnet/unpaid/";
+class ServiceUnavailable extends Error {}
 const receiptKey = "bridge-zero:unpaid:" + closes;
 function alreadySent() {
   try { return sessionStorage.getItem(receiptKey) === "sent"; } catch { return false; }
@@ -23,17 +26,28 @@ function markSent() {
   try { sessionStorage.setItem(receiptKey, "sent"); } catch { /* Server owns the single-use guard. */ }
 }
 async function post(action: "prepare" | "start" | "status", data: object = {}) {
-  if (location.origin !== origin || window.top !== window || !invited ||
+  if ((!direct && location.origin !== origin) || window.top !== window || !invited ||
       location.hash.slice(1) !== invite || !window.isSecureContext)
-    throw Error("Open your private GitHub test link in your wallet browser.");
+    throw Error("Open your private Bridge Zero link in your wallet browser.");
   if (Date.now() >= closes) throw Error("Test window closed. Do not sign.");
-  const response = await fetch(endpoint + "/api/unpaid", {
-    method: "POST", mode: "cors", cache: "no-store", redirect: "error", credentials: "omit",
-    referrerPolicy: "no-referrer", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...data, invite, action }),
-    signal: AbortSignal.timeout(action === "start" ? 59000 : 15000),
-  });
-  const result = await response.json();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), action === "start" ? 59000 : 15000);
+  let response: Response;
+  let result;
+  try {
+    // A plain UTF-8 body avoids cross-origin preflights on wallet WebViews.
+    // The direct page needs only a same-origin request. Never follow redirects.
+    response = await fetch(endpoint + "/api/unpaid", {
+      method: "POST", mode: direct ? "same-origin" : "cors", redirect: "error", credentials: "omit",
+      referrerPolicy: direct ? "origin" : "no-referrer", headers: { "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({ ...data, invite, action }), signal: controller.signal,
+    });
+    result = await response.json();
+  } catch {
+    throw new ServiceUnavailable("The test service did not respond.");
+  } finally {
+    clearTimeout(timer);
+  }
   if (result.mode !== unpaidMode) throw Error("Unrecognized server response.");
   if (!response.ok) throw Error(result.error || "The server could not verify this request.");
   return result as { progress?: Outcome | null; ticket?: Ticket; revision?: number };
@@ -121,6 +135,7 @@ export function UnpaidCheck() {
   const [wrongNetwork, setWrongNetwork] = useState(false);
   const [busy, wait] = useState("");
   const [notice, notify] = useState("");
+  const [service, setService] = useState<"checking" | "online" | "offline">("checking");
   const [review, show] = useState<Review>();
   const [result, update] = useState<Outcome>();
   const [now, tick] = useState(Date.now);
@@ -129,6 +144,25 @@ export function UnpaidCheck() {
   const closed = now >= closes;
   const ready = invited && !closed && !sending.current;
   const stale = review && now >= (review.ticket.timestamp + 115) * 1000;
+
+  // Detect connectivity and restore a previous result before requesting a wallet.
+  useEffect(() => {
+    if (!invited || closed || sending.current || result) return;
+    let active = true;
+    void post("status").then(({progress}) => {
+      if (!active) return;
+      setService("online");
+      if (progress) {
+        sending.current = true;
+        update(progress);
+      }
+    }).catch((error) => {
+      if (!active) return;
+      setService("offline");
+      notify(error instanceof Error ? error.message : "Service unavailable.");
+    });
+    return () => { active = false; };
+  }, [closed, !!result]);
 
   useEffect(() => {
     if (closed || sending.current || result) return;
@@ -197,18 +231,21 @@ export function UnpaidCheck() {
         setWrongNetwork(true);
         return;
       }
-      notify(e instanceof TypeError ? "Cannot reach the test service. Do not sign again." :
+      if (e instanceof ServiceUnavailable) setService("offline");
+      notify(e instanceof TypeError ? "Wallet error. Check the selected account and network." :
         e instanceof Error ? e.message.slice(0, 160) : "Request declined. Check the current status.");
     } finally { wait(""); }
   }
 
   async function status() {
     const { progress } = await post("status");
+    setService("online");
     if (progress) {
       sending.current = true;
       update(progress);
       show(undefined);
-    } else notify("No result found. If you signed already, check official history. Do not repeat the order.");
+    } else if (sending.current) notify("No result found. Check official history. Do not repeat the order.");
+    else notify("Service connected. If you already signed, check official history before continuing.");
   }
 
   async function connect(switchNetwork = false) {
@@ -224,7 +261,7 @@ export function UnpaidCheck() {
     if (progress) { update(progress); sending.current = true; return; }
     if (!ticket || !Number.isSafeInteger(revision)) throw Error("The server did not confirm the route.");
     const input = canonical({ chain: "BSC", amount: "1", address: w.address, recipient: ticket.recipient });
-    checkTicket(ticket, input, origin);
+    checkTicket(ticket, input, location.origin);
     await checkAccount(w.provider, input.address);
     show({ input, ticket, revision:revision! });
   }
@@ -238,7 +275,7 @@ export function UnpaidCheck() {
       const { progress } = await post("status");
       if (progress) { update(progress); submitted = true; return; }
       await checkAccount(wallet.provider, input.address);
-      const text = checkTicket(ticket, input, origin);
+      const text = checkTicket(ticket, input, location.origin);
       if (Date.now() >= closes || location.hash.slice(1) !== invite) throw Error();
       const signature = await wallet.provider.request({
         method: "personal_sign",
@@ -246,7 +283,7 @@ export function UnpaidCheck() {
       });
       if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw Error();
       await checkAccount(wallet.provider, input.address);
-      checkTicket(ticket, input, origin);
+      checkTicket(ticket, input, location.origin);
       if (Date.now() >= closes || location.hash.slice(1) !== invite) throw Error();
       submitted = true;
       markSent();
@@ -261,6 +298,10 @@ export function UnpaidCheck() {
         setWallet(undefined);
       }
       if (submitted) notify("Checking the original request. Do not sign again.");
+      else if (error instanceof ServiceUnavailable) {
+        setService("offline");
+        notify("Connection failed before login. No order was submitted by this page.");
+      }
       else notify("Login cancelled, expired or wallet changed. No order was submitted by this page.");
     } finally {
       show(undefined);
@@ -280,7 +321,16 @@ export function UnpaidCheck() {
             <strong><Icon id="i-shield-check" /> 1 WPOT → POT</strong>
             <span class="route-demo">No payment or approval</span>
           </div>
-          {result ? <Result progress={result} /> : (
+          {result ? <Result progress={result} /> : invited && !closed && !sending.current && service !== "online" ? (
+            service === "checking" ? <p role="status">Checking the test service before wallet login…</p> : (
+              <>
+                <p>No new login or order was sent by this page. If you already signed elsewhere, check iBridge history first.</p>
+                {!direct && <button class={cta} disabled={!!busy} onClick={() => location.assign(hostedPage + "#" + invite)}>
+                  Open direct mobile page
+                </button>}
+              </>
+            )
+          ) : (
             <>
               {!wrongNetwork && !review && !sending.current && (
                 <p>Connect your BSC wallet to read your WPOT balance. Only a signed login can start the unpaid order test.</p>
@@ -322,11 +372,11 @@ export function UnpaidCheck() {
             </>
           )}
           {notice && <p role="alert">{notice}</p>}
-          {invited && !done && !closed && (
+          {invited && !done && !closed && (service !== "checking" || sending.current) && (
             <button class="text-link" disabled={!!busy} onClick={() => void perform("status", status)}>Check status only</button>
           )}
           {historyLink}
-          <a class="text-link" href="../">Back to Bridge Zero</a>
+          <a class="text-link" href={origin + "/bridge-zero/mainnet/"}>Back to Bridge Zero</a>
         </section>
       </div>
     </div>
