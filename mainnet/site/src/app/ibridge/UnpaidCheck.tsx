@@ -4,6 +4,7 @@ import { formatUnits } from "../../lib/format.ts";
 import { BscRequired, checkAccount, isBscMainnet, switchToBsc, walletProvider, type Provider } from "../swap/router.ts";
 import { WPOT } from "../pricing.ts";
 import { endpoint, closes } from "./deployment.ts";
+import { requestCheck, ServiceUnavailable, walletRead, type Action } from "./mobile.ts";
 import { Icon } from "../ui.tsx";
 import { canonical, checkTicket, issues, loginMessage, origin, terminal, unpaidMode, type TestInput, type Ticket, type Outcome } from "./unpaid.ts";
 import "./unpaid.css";
@@ -17,7 +18,7 @@ const invite = location.hash.slice(1);
 const invited = /^[0-9a-f]{32}$/.test(invite);
 const direct = location.origin === endpoint;
 const hostedPage = endpoint + "/bridge-zero/mainnet/unpaid/";
-class ServiceUnavailable extends Error {}
+const statusOnly = new URLSearchParams(location.search).get("status") === "1";
 const receiptKey = "bridge-zero:unpaid:" + closes;
 function alreadySent() {
   try { return sessionStorage.getItem(receiptKey) === "sent"; } catch { return false; }
@@ -25,13 +26,17 @@ function alreadySent() {
 function markSent() {
   try { sessionStorage.setItem(receiptKey, "sent"); } catch { /* Server owns the single-use guard. */ }
 }
-async function post(action: "prepare" | "start" | "status", data: object = {}) {
+function post(action: Action, data: object = {}) {
+  return requestCheck(action, () => postOnce(action, data));
+}
+async function postOnce(action: Action, data: object) {
   if ((!direct && location.origin !== origin) || window.top !== window || !invited ||
       location.hash.slice(1) !== invite || !window.isSecureContext)
     throw Error("Open your private Bridge Zero link in your wallet browser.");
+  if (statusOnly && action !== "status") throw Error("Status only. Login is disabled.");
   if (Date.now() >= closes) throw Error("Test window closed. Do not sign.");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), action === "start" ? 59000 : 15000);
+  const timer = setTimeout(() => controller.abort(), action === "start" ? 59000 : action === "status" ? 6000 : 14000);
   let response: Response;
   let result;
   try {
@@ -44,7 +49,8 @@ async function post(action: "prepare" | "start" | "status", data: object = {}) {
     });
     result = await response.json();
   } catch {
-    throw new ServiceUnavailable("The test service did not respond.");
+    throw new ServiceUnavailable(action === "prepare" ? "Could not load the login review. No order sent." :
+      "The status check timed out. Do not sign again if you already signed.");
   } finally {
     clearTimeout(timer);
   }
@@ -122,7 +128,8 @@ type Wallet = { provider: Provider; address: string; balance: bigint };
 type Review = { input: TestInput; ticket: Ticket; revision: number };
 
 async function inspect(provider: Provider): Promise<Wallet> {
-  const address = await checkAccount(provider, undefined, true);
+  const connected = await provider.request({method:"eth_accounts"});
+  const address = await checkAccount(provider, undefined, !(Array.isArray(connected) && connected.length));
   const data = "0x70a08231" + address.slice(2).toLowerCase().padStart(64, "0");
   const result = await provider.request({ method: "eth_call", params: [{ to: WPOT, data }, "latest"] });
   if (typeof result !== "string" || !/^0x[0-9a-f]{64}$/i.test(result)) throw Error("WPOT balance unavailable.");
@@ -142,7 +149,7 @@ export function UnpaidCheck() {
   const sending = useRef(alreadySent());
   const done = !!result && terminal(result);
   const closed = now >= closes;
-  const ready = invited && !closed && !sending.current;
+  const ready = invited && !closed && !sending.current && !statusOnly;
   const stale = review && now >= (review.ticket.timestamp + 115) * 1000;
 
   // Detect connectivity and restore a previous result before requesting a wallet.
@@ -165,7 +172,7 @@ export function UnpaidCheck() {
   }, [closed, !!result]);
 
   useEffect(() => {
-    if (closed || sending.current || result) return;
+    if (closed || sending.current || result || statusOnly) return;
     let provider: Provider;
     try { provider = wallet?.provider ?? walletProvider(); } catch { return; }
     let active = true;
@@ -251,7 +258,12 @@ export function UnpaidCheck() {
   async function connect(switchNetwork = false) {
     show(undefined);
     setWallet(undefined);
-    const provider = walletProvider();
+    const injected = walletProvider();
+    const provider: Provider = {
+      request: (args) => walletRead(injected, args),
+      on: injected.on?.bind(injected),
+      removeListener: injected.removeListener?.bind(injected),
+    };
     if (switchNetwork) await switchToBsc(provider);
     const w = await inspect(provider);
     setWrongNetwork(false);
@@ -321,7 +333,16 @@ export function UnpaidCheck() {
             <strong><Icon id="i-shield-check" /> 1 WPOT → POT</strong>
             <span class="route-demo">No payment or approval</span>
           </div>
-          {result ? <Result progress={result} /> : invited && !closed && !sending.current && service !== "online" ? (
+          {result ? <Result progress={result} /> : statusOnly ? (
+            <section class="bz-market panel check-summary" role="status">
+              <strong>Status only · Wallet disabled</strong>
+              <p>{closed || !invited ? "Test link unavailable. Check official iBridge history." :
+                sending.current ? "Checking the previous request. Do not pay or sign again." :
+                service === "checking" ? "Checking the original request…" :
+                service === "offline" ? "Cannot reach the service. Check official iBridge history." :
+                "Service connected. No result on file. This does not rule out an open order. If you signed, check official history."}</p>
+            </section>
+          ) : invited && !closed && !sending.current && service !== "online" ? (
             service === "checking" ? <p role="status">Checking the test service before wallet login…</p> : (
               <>
                 <p>No new login or order was sent by this page. If you already signed elsewhere, check iBridge history first.</p>
